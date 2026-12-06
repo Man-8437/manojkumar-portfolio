@@ -7,6 +7,7 @@ import emailjs from "@emailjs/browser";
 import ScrollReveal from "../ScrollReveal";
 
 const RECEIVER_EMAIL = "patilmanojkumar35@gmail.com";
+const DEFAULT_WEB3FORMS_ACCESS_KEY = "9ad35f1d-98b5-46db-80c9-1720fd223907";
 
 function isConfigured(value?: string): value is string {
   return Boolean(value && value.trim() && !value.trim().startsWith("your_"));
@@ -67,8 +68,9 @@ export default function ContactSection() {
       }
     }
 
-    // 2. Web3Forms (client-side when NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY is configured)
-    const web3FormsKey = process.env.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY;
+    // 2. Web3Forms (client-side using env key or public fallback key)
+    const envWeb3FormsKey = process.env.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY;
+    const web3FormsKey = isConfigured(envWeb3FormsKey) ? envWeb3FormsKey : DEFAULT_WEB3FORMS_ACCESS_KEY;
     if (isConfigured(web3FormsKey)) {
       attemptedProvider = true;
       try {
@@ -99,6 +101,7 @@ export default function ContactSection() {
     }
 
     // 3. Server-side API route (Resend / Formspree / server Web3Forms if configured)
+    let apiReachable = true;
     try {
       const apiRes = await fetch("/api/contact", {
         method: "POST",
@@ -122,11 +125,15 @@ export default function ContactSection() {
         }
       }
     } catch (err) {
+      apiReachable = false;
       console.error("Server API contact failed:", err);
     }
 
     setMailtoHref(buildMailtoLink());
-    if (!attemptedProvider) {
+    if (!apiReachable && !attemptedProvider) {
+      setStatus("error");
+      setErrorText("Local server is not running or page needs refresh (Ctrl+R). Please refresh or use the email button.");
+    } else if (!attemptedProvider) {
       setStatus("not_configured");
     } else {
       setStatus("error");
