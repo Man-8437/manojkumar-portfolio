@@ -12,7 +12,10 @@ function isConfigured(value?: string): value is string {
   return Boolean(value && value.trim() && !value.trim().startsWith("your_"));
 }
 
-type SubmitStatus = "idle" | "sending" | "success" | "activation_needed" | "error";
+type SubmitStatus = "idle" | "sending" | "success" | "not_configured" | "error";
+
+const inputClass =
+  "rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 text-slate-100 placeholder:text-slate-400 focus:border-cyan-400/50 focus:outline-none [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_#0f172a] [&:-webkit-autofill]:[-webkit-text-fill-color:#f1f5f9]";
 
 export default function ContactSection() {
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -45,23 +48,57 @@ export default function ContactSection() {
         `Name: ${fromName}\nEmail: ${replyTo}\n\n${message}`
       )}`;
 
-    // 1. Primary: EmailJS (when real keys are configured)
+    let attemptedProvider = false;
+
+    // 1. EmailJS (when real keys are configured)
     const serviceId = process.env.NEXT_PUBLIC_EMAILJS_SERVICE_ID;
     const templateId = process.env.NEXT_PUBLIC_EMAILJS_TEMPLATE_ID;
     const publicKey = process.env.NEXT_PUBLIC_EMAILJS_PUBLIC_KEY;
 
     if (isConfigured(serviceId) && isConfigured(templateId) && isConfigured(publicKey)) {
+      attemptedProvider = true;
       try {
         await emailjs.sendForm(serviceId, templateId, formRef.current, publicKey);
         setStatus("success");
         formRef.current.reset();
         return;
       } catch (err) {
-        console.error("EmailJS send failed, trying server/fallback:", err);
+        console.error("EmailJS send failed:", err);
       }
     }
 
-    // 2. Secondary: Server-side API route (Resend / Web3Forms / Formspree if configured)
+    // 2. Web3Forms (client-side when NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY is configured)
+    const web3FormsKey = process.env.NEXT_PUBLIC_WEB3FORMS_ACCESS_KEY;
+    if (isConfigured(web3FormsKey)) {
+      attemptedProvider = true;
+      try {
+        const w3fRes = await fetch("https://api.web3forms.com/submit", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            access_key: web3FormsKey,
+            name: fromName,
+            email: replyTo,
+            subject,
+            message,
+          }),
+        });
+        const w3fData = await w3fRes.json().catch(() => null);
+        if (w3fRes.ok && w3fData?.success) {
+          setStatus("success");
+          formRef.current.reset();
+          return;
+        }
+        console.error("Web3Forms send failed:", w3fData);
+      } catch (err) {
+        console.error("Web3Forms network error:", err);
+      }
+    }
+
+    // 3. Server-side API route (Resend / Formspree / server Web3Forms if configured)
     try {
       const apiRes = await fetch("/api/contact", {
         method: "POST",
@@ -80,50 +117,21 @@ export default function ContactSection() {
           formRef.current.reset();
           return;
         }
+        if (apiData?.reason && apiData.reason !== "no_server_provider_configured") {
+          attemptedProvider = true;
+        }
       }
     } catch (err) {
-      console.error("Server API contact failed, trying FormSubmit:", err);
+      console.error("Server API contact failed:", err);
     }
 
-    // 3. Zero-config automated delivery via FormSubmit AJAX
-    try {
-      const fsRes = await fetch(`https://formsubmit.co/ajax/${RECEIVER_EMAIL}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          name: fromName,
-          email: replyTo,
-          _replyto: replyTo,
-          _subject: subject,
-          message,
-          _template: "table",
-        }),
-      });
-
-      const fsData = await fsRes.json().catch(() => ({}));
-      const fsMessage = String(fsData?.message || "");
-
-      if (fsRes.ok && (fsData?.success === "true" || fsData?.success === true)) {
-        setStatus("success");
-        formRef.current.reset();
-        return;
-      }
-
-      if (fsMessage.toLowerCase().includes("activat")) {
-        setStatus("activation_needed");
-        return;
-      }
-    } catch (err) {
-      console.error("FormSubmit delivery failed:", err);
-    }
-
-    // 4. All automated channels failed — surface error + optional manual email app link
-    setStatus("error");
-    setErrorText("Could not deliver automatically right now. Please try again or email directly.");
     setMailtoHref(buildMailtoLink());
+    if (!attemptedProvider) {
+      setStatus("not_configured");
+    } else {
+      setStatus("error");
+      setErrorText("Email service rejected the request. Check your EmailJS/Web3Forms keys or use the button below.");
+    }
   };
 
   return (
@@ -156,26 +164,26 @@ export default function ContactSection() {
               <input
                 name="from_name"
                 required
-                className="rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 text-slate-100 placeholder:text-slate-400 focus:border-cyan-400/50 focus:outline-none"
+                className={inputClass}
                 placeholder="Name"
               />
               <input
                 name="reply_to"
                 required
                 type="email"
-                className="rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 text-slate-100 placeholder:text-slate-400 focus:border-cyan-400/50 focus:outline-none"
+                className={inputClass}
                 placeholder="Email"
               />
             </div>
             <input
               name="subject"
-              className="mt-4 w-full rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 text-slate-100 placeholder:text-slate-400 focus:border-cyan-400/50 focus:outline-none"
+              className={`mt-4 w-full ${inputClass}`}
               placeholder="Subject"
             />
             <textarea
               name="message"
               required
-              className="mt-4 min-h-32 w-full rounded-xl border border-white/10 bg-slate-900/70 px-4 py-3 text-slate-100 placeholder:text-slate-400 focus:border-cyan-400/50 focus:outline-none"
+              className={`mt-4 min-h-32 w-full ${inputClass}`}
               placeholder="Message"
             />
 
@@ -202,9 +210,20 @@ export default function ContactSection() {
                 </div>
               )}
 
-              {status === "activation_needed" && (
-                <div className="text-sm text-amber-300">
-                  One-time form activation link sent to {RECEIVER_EMAIL}. Open your Gmail and click &quot;Activate Form&quot;, then submit again.
+              {status === "not_configured" && (
+                <div className="flex flex-wrap items-center gap-3 text-sm text-amber-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    Add a Web3Forms or EmailJS key in .env.local to send automatically.
+                  </span>
+                  {mailtoHref && (
+                    <a
+                      href={mailtoHref}
+                      className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-3 py-1 text-xs text-cyan-200 transition hover:bg-cyan-500/20"
+                    >
+                      Send via Email App
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -219,7 +238,7 @@ export default function ContactSection() {
                       href={mailtoHref}
                       className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-3 py-1 text-xs text-cyan-200 transition hover:bg-cyan-500/20"
                     >
-                      Open Email App
+                      Send via Email App
                     </a>
                   )}
                 </div>
